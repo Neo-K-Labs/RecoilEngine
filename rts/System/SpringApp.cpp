@@ -54,6 +54,9 @@
 #include "Rendering/Fonts/glFont.h"
 #include "Rendering/GL/FBO.h"
 #include "Rendering/GL/MacEGLBridge.h"
+#ifdef MAC_EGL_BRIDGE_AVAILABLE
+#include "System/Platform/WindowManagerHelper.h"
+#endif
 #include "Rendering/Models/ModelsMemStorage.h"
 #include "Rendering/GL/RenderBuffers.h"
 #include "Rendering/Shaders/ShaderHandler.h"
@@ -900,6 +903,11 @@ bool SpringApp::Update()
 	retc = (        activeController == nullptr || activeController->Update());
 
 	auto lock = CLoadLock::GetUniqueLock();
+#ifdef MAC_EGL_BRIDGE_AVAILABLE
+	// Rebuild resolution-dependent game resources before the first draw at the new scale.
+	if (activeController != nullptr && MacEGLBridge::UpdateRetinaMode())
+		activeController->ResizeEvent();
+#endif
 	swap = (retc && activeController != nullptr && activeController->Draw());
 	#endif
 
@@ -926,6 +934,10 @@ int SpringApp::Run()
 	try {
 		if ((gu->globalQuit = !Init() || gu->globalQuit))
 			spring::exitCode = spring::EXIT_CODE_NOINIT;
+#ifdef MAC_EGL_BRIDGE_AVAILABLE
+		if (!gu->globalQuit)
+			WindowManagerHelper::ObserveDisplaySettings();
+#endif
 
 		while (!gu->globalQuit) {
 			Watchdog::ClearTimer(WDT_MAIN);
@@ -1141,7 +1153,12 @@ bool SpringApp::MainEventHandler(const SDL_Event& event)
 					LOG("[SpringApp::%s][SDL_WINDOWEVENT_SIZE_CHANGED][2]\n", __func__);
 				} break;
 				case SDL_WINDOWEVENT_MAXIMIZED:
-				case SDL_WINDOWEVENT_RESTORED:
+				case SDL_WINDOWEVENT_RESTORED: {
+#ifdef __APPLE__
+					SaveWindowPosAndSize();
+#endif
+					[[fallthrough]];
+				}
 				case SDL_WINDOWEVENT_SHOWN: {
 					LOG("%s", "");
 					LOG("[SpringApp::%s][SDL_WINDOWEVENT_SHOWN][1] fullScreen=%d", __func__, globalRendering->fullScreen);

@@ -442,6 +442,14 @@ void CArchiveScanner::ScanAllDirs()
 {
 	std::lock_guard<decltype(scannerMutex)> lck(scannerMutex);
 
+#ifdef __APPLE__
+	// The launcher-owned map cache can evict files while the lobby is open.
+	const auto mapCache = dataDirLocater.GetWriteDirPath() + "cache/downloaded-maps/maps/";
+	for (auto& archive : archiveInfos) {
+		if (archive.path.starts_with(mapCache))
+			archive.updated = false;
+	}
+#endif
 	const std::vector<std::string>& dataDirPaths = dataDirLocater.GetDataDirPaths();
 	const std::vector<std::string>& dataDirRoots = dataDirLocater.GetDataDirRoots();
 

@@ -6,12 +6,14 @@
 
 #include <dlfcn.h>
 #include <algorithm>
+#include <chrono>
 #include <cstdlib>
 #include <cstring>
 #include <cstdint>
 #include <string>
 #include <mutex>
 #include <cmath>
+#include <thread>
 #include <vector>
 
 #include <SDL.h>
@@ -24,12 +26,13 @@
 #include "System/Platform/Misc.h"
 #include "System/Config/ConfigHandler.h"
 
-CONFIG(int, MacRetinaMode).defaultValue(1).minimumValue(0).maximumValue(2).description("macOS Retina mode: 0=standard, 1=Retina text and UI, 2=Retina text, UI and main game scene. Requires restart.");
+CONFIG(int, MacRetinaMode).defaultValue(1).minimumValue(0).maximumValue(2).description("macOS Retina mode: 0=standard, 1=Retina text and UI, 2=Retina text, UI and main game scene. Switching to or from standard requires restart.");
 CONFIG(bool, MacMetalFXSpatial).defaultValue(false).description("Use MetalFX spatial upscaling for the lower-resolution world in Retina text and UI mode. Applies immediately; UI stays native resolution. Uses shared GPU textures when available, with a CPU staging compatibility path.");
 CONFIG(bool, MacHDR).defaultValue(false).description("macOS HDR display output for the game's existing HDR lighting. Preserves floating-point scene values without extra bloom or color grading. Applies immediately; UI white remains SDR. Requires GPU sharing and an HDR display.");
 CONFIG(bool, MacGPUSharing).defaultValue(false).description("Experimental sharing of bundled Mesa GPU textures with MetalFX and Metal presentation. Applies immediately. Disabled by default while synchronization performance is evaluated.");
 
 CONFIG(bool, MacDisplayLink).defaultValue(false).description("Experimental macOS frame pacing with CAMetalDisplayLink before polling input. Disabled by default pending consistent performance improvements.");
+CONFIG(int, MacFPSLimit).defaultValue(0).minimumValue(-1).maximumValue(120).description("macOS rendering limit: -1 disables display pacing, 0 follows refresh rate, or set a positive FPS cap.");
 
 // minimal EGL declarations; libEGL is dlopen()ed so there is no build-time dependency on Mesa
 namespace {
@@ -893,6 +896,17 @@ namespace Retina {
 
 int MacEGLBridge::GetFontRasterScale() { return retinaEnabled ? 2 : 1; }
 int MacEGLBridge::GetRetinaMode() { return retinaMode; }
+
+bool MacEGLBridge::UpdateRetinaMode()
+{
+	const int wanted = configHandler->GetInt("MacRetinaMode");
+	// Standard mode uses a different window backing and font raster scale.
+	if (retinaMode == 0 || wanted == 0 || wanted == retinaMode)
+		return false;
+	retinaMode = wanted;
+	LOG("[MacRetina] switched to mode %d", retinaMode);
+	return true;
+}
 void MacEGLBridge::ScaleSceneSize(int& width, int& height)
 {
 	if (retinaMode != 2) return;
@@ -1107,15 +1121,29 @@ void* MacEGLBridge::GetProcAddress(const char* name)
 
 void MacEGLBridge::SetSwapInterval(int interval)
 {
-	if (renderer != nullptr && SDL_RenderSetVSync(renderer, 1) != 0)
-		LOG_L(L_ERROR, "[MacEGLBridge] could not enable required VSync: %s", SDL_GetError());
+	if (renderer != nullptr && SDL_RenderSetVSync(renderer, configHandler->GetInt("MacFPSLimit") >= 0) != 0)
+		LOG_L(L_ERROR, "[MacEGLBridge] could not set VSync: %s", SDL_GetError());
 }
 
 void MacEGLBridge::WaitForFrame()
 {
 	if (context == nullptr || renderer == nullptr)
 		return;
-	if (!configHandler->GetBool("MacDisplayLink") || pixelPresentFailed) {
+	const int limit = configHandler->GetInt("MacFPSLimit");
+	static int previousLimit = 0;
+	static std::chrono::steady_clock::time_point nextFrame;
+	if (limit != previousLimit) {
+		SetSwapInterval(1);
+		previousLimit = limit;
+		nextFrame = {};
+	}
+	if (limit > 0) {
+		std::this_thread::sleep_until(nextFrame);
+		const auto period = std::chrono::nanoseconds(1'000'000'000 / limit);
+		const auto now = std::chrono::steady_clock::now();
+		nextFrame = std::max(nextFrame + period, now + period / 2);
+	}
+	if (limit < 0 || !configHandler->GetBool("MacDisplayLink") || pixelPresentFailed) {
 		MacMetalFX::StopDisplayLink();
 		displayLinkLogged = false;
 		return;
@@ -1123,7 +1151,8 @@ void MacEGLBridge::WaitForFrame()
 	SDL_DisplayMode mode = {};
 	SDL_GetCurrentDisplayMode(SDL_GetWindowDisplayIndex(presenterWindow), &mode);
 	const bool visible = !(SDL_GetWindowFlags(presenterWindow) & (SDL_WINDOW_HIDDEN | SDL_WINDOW_MINIMIZED));
-	if (MacMetalFX::WaitForFrame(SDL_RenderGetMetalLayer(renderer), mode.refresh_rate, visible) && !displayLinkLogged) {
+	const int refresh = limit > 0 ? (mode.refresh_rate > 0 ? std::min(mode.refresh_rate, limit) : limit) : mode.refresh_rate;
+	if (MacMetalFX::WaitForFrame(SDL_RenderGetMetalLayer(renderer), refresh, visible) && !displayLinkLogged) {
 		LOG("[MacDisplayLink] display-driven frame pacing enabled; preferred latency 2 frames, display %d Hz", mode.refresh_rate);
 		displayLinkLogged = true;
 	}

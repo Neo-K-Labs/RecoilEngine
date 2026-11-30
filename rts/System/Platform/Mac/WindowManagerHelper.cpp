@@ -8,7 +8,16 @@
 #include <objc/runtime.h>
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <cstdlib>
+#include <cstring>
+#include "Rendering/GL/MacEGLBridge.h"
+#ifdef MAC_EGL_BRIDGE_AVAILABLE
+#include <filesystem>
+#include "System/Config/ConfigHandler.h"
+#include "System/Config/ConfigSource.h"
+#include "System/Log/ILog.h"
+#endif
 
 
 namespace WindowManagerHelper {
@@ -30,6 +39,86 @@ static R Send(id object, const char* selector, Args... args)
 {
 	return reinterpret_cast<R (*)(id, SEL, Args...)>(objc_msgSend)(object, sel_registerName(selector), args...);
 }
+
+#ifdef MAC_EGL_BRIDGE_AVAILABLE
+static id String(const char* value)
+{
+	return Send(reinterpret_cast<id>(objc_getClass("NSString")), "stringWithUTF8String:", value);
+}
+
+static void ApplyDisplaySetting(id, SEL, id notification)
+{
+	id data = Send(notification, "userInfo");
+	id key = Send(data, "objectForKey:", String("key"));
+	id request = Send(data, "objectForKey:", String("request"));
+	id value = Send(data, "objectForKey:", String("value"));
+	id stringClass = reinterpret_cast<id>(objc_getClass("NSString"));
+	if (!Send<bool>(key, "isKindOfClass:", stringClass) || !Send<bool>(request, "isKindOfClass:", stringClass) ||
+		!Send<bool>(value, "isKindOfClass:", reinterpret_cast<id>(objc_getClass("NSNumber"))))
+		return;
+
+	const char* name = Send<const char*>(key, "UTF8String");
+	const double setting = Send<double>(value, "doubleValue");
+	const bool sensitivity = std::strcmp(name, "MacTrackpadPanSpeed") == 0 || std::strcmp(name, "MacTrackpadZoomSpeed") == 0 ||
+		std::strcmp(name, "MacTrackpadTiltSpeed") == 0;
+	if (sensitivity) {
+		if (!(setting >= 0.05 && setting <= 10))
+			return;
+	} else if (!std::isfinite(setting) || setting != std::trunc(setting) || setting < -1 || setting > INT32_MAX) {
+		return;
+	} else if (std::strcmp(name, "MacRetinaMode") == 0) {
+		if (MacEGLBridge::GetRetinaMode() == 0 || setting < 1 || setting > 2)
+			return;
+	} else if (std::strcmp(name, "MacFPSLimit") == 0) {
+		if (setting != -1 && setting != 0 && setting != 30 && setting != 60 && setting != 120)
+			return;
+	} else if (std::strcmp(name, "MacMapCacheMiB") == 0 || std::strcmp(name, "MacMapCacheDays") == 0) {
+		if (setting < 0)
+			return;
+	} else {
+		const bool toggle = std::strcmp(name, "MacGPUSharing") == 0 || std::strcmp(name, "MacHDR") == 0 ||
+			std::strcmp(name, "MacDisplayLink") == 0 || std::strcmp(name, "MacMetalFXSpatial") == 0 ||
+			std::strcmp(name, "MacTrackpadEnabled") == 0 || std::strcmp(name, "MacTrackpadThreeFingerTilt") == 0 ||
+			std::strcmp(name, "MacTrackpadInvertPan") == 0 || std::strcmp(name, "MacTrackpadMomentum") == 0 ||
+			std::strcmp(name, "MacStreamMaps") == 0 ||
+			std::strcmp(name, "MacAutomaticCrashReporting") == 0 || std::strcmp(name, "MacAutomaticErrorReporting") == 0 ||
+			std::strcmp(name, "MacReportReplay") == 0 || std::strcmp(name, "MacReportLogs") == 0 ||
+			std::strcmp(name, "MacReportScreenshot") == 0 || std::strcmp(name, "MacReportConfiguration") == 0;
+		if (!toggle || (setting != 0 && setting != 1))
+			return;
+	}
+
+	const std::string text = sensitivity ? std::to_string(setting) : std::to_string(static_cast<int>(setting));
+	configHandler->SetString(name, text);
+	// Chobby can start a match with its own temporary config file.
+	const auto profileConfig = std::filesystem::path(std::getenv("ZEROK_DISPLAY_SETTINGS_ID")) / "springsettings.cfg";
+	std::error_code error;
+	if (!std::filesystem::equivalent(configHandler->GetConfigFile(), profileConfig, error)) {
+		FileConfigSource profileSettings(profileConfig.string());
+		profileSettings.SetString(name, text);
+	}
+	LOG("[MacDisplaySettings] Applied %s = %s", name, text.c_str());
+	id info = Send(reinterpret_cast<id>(objc_getClass("NSDictionary")), "dictionaryWithObject:forKey:", request, String("request"));
+	id center = Send(reinterpret_cast<id>(objc_getClass("NSDistributedNotificationCenter")), "defaultCenter");
+	Send<void>(center, "postNotificationName:object:userInfo:deliverImmediately:",
+		String("org.zerok.macos.displaySettingApplied"), Send(notification, "object"), info, true);
+}
+
+void ObserveDisplaySettings()
+{
+	const char* profile = std::getenv("ZEROK_DISPLAY_SETTINGS_ID");
+	if (profile == nullptr)
+		return;
+
+	Class type = objc_allocateClassPair(objc_getClass("NSObject"), "ZeroKDisplaySettingsTarget", 0);
+	class_addMethod(type, sel_registerName("applyDisplaySetting:"), reinterpret_cast<IMP>(ApplyDisplaySetting), "v@:@");
+	objc_registerClassPair(type);
+	id target = Send(Send(reinterpret_cast<id>(type), "alloc"), "init");
+	id center = Send(reinterpret_cast<id>(objc_getClass("NSDistributedNotificationCenter")), "defaultCenter");
+	Send<void>(center, "addObserver:selector:name:object:", target, sel_registerName("applyDisplaySetting:"),
+		String("org.zerok.macos.setDisplaySetting"), String(profile));
+}
+#endif
 
 // The launcher owns Sparkle; route this engine menu action to that launch only.
 static void PostUpdateRequest(const char* notificationName)

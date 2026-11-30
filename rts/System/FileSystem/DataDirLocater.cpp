@@ -582,6 +582,10 @@ std::vector<std::string> DataDirLocater::GetDataDirRoots() const
 {
 	std::vector<std::string> dataDirRoots {"base", "maps", "games", "packages"};
 
+#ifdef __APPLE__
+	if (nowide::getenv("ZEROK_DATA_DIR") != nullptr)
+		dataDirRoots.emplace_back("cache/downloaded-maps/maps");
+#endif
 	SplitColonString(configHandler->GetString("SpringDataRoot"), [&](const std::string& dir) { dataDirRoots.push_back(dir); });
 
 	return dataDirRoots;

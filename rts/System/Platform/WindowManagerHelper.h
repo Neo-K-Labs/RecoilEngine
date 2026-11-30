@@ -38,6 +38,7 @@ namespace WindowManagerHelper {
 	void SetWindowResizable(SDL_Window* window, bool resizable);
 #ifdef __APPLE__
 	void AddUpdateMenuItem();
+	void ObserveDisplaySettings();
 	// Logical notch boundaries, only when fullscreen includes the camera area.
 	bool GetMacNotchGeometry(SDL_Window* window, double& left, double& right, double& height);
 #endif

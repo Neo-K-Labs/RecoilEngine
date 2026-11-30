@@ -31,6 +31,7 @@ namespace MacEGLBridge {
 	void BeginUI();
 	int GetFontRasterScale();
 	int GetRetinaMode();
+	bool UpdateRetinaMode();
 	void ScaleSceneSize(int& width, int& height);
 	void CopyToTexturePixels(unsigned int target, int level, int xoff, int yoff, int x, int y, int width, int height);
 }

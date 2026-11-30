@@ -102,7 +102,7 @@ public:
 	void UpdateWindowBorders(SDL_Window* window) const;
 
 	int2 GetMaxWinRes() const;
-	int2 GetCfgWinRes() const;
+	int2 GetCfgWinRes(bool fullscreen) const;
 
 	int GetCurrentDisplayIndex() const;
 	void GetDisplayBounds(SDL_Rect& r, const int* di = nullptr) const;
@@ -379,6 +379,9 @@ public:
 	 */
 	bool fullScreen;
 	bool borderless;
+#ifdef __APPLE__
+	bool macWindowModeOverride = false;
+#endif
 
 	bool underExternalDebug;
 	

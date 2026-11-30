@@ -76,6 +76,10 @@ CONFIG(bool, TeamNanoSpray).defaultValue(true).headlessValue(false);
 CONFIG(int, MinimizeOnFocusLoss).defaultValue(0).minimumValue(0).maximumValue(1).description("When set to 1 minimize Window if it loses key focus when in fullscreen mode.");
 
 CONFIG(bool, MacNotchFullscreen).defaultValue(false).description("Allow fullscreen to cover the macOS camera housing area; the resource HUD adapts automatically. Requires restart.");
+#ifdef __APPLE__
+enum class MacWindowMode { Windowed, Fullscreen, Maximized };
+CONFIG(int, MacWindowMode).defaultValue(-1).minimumValue(-1).maximumValue(2).description("Last macOS window mode: -1 = use existing settings, 0 = windowed, 1 = fullscreen, 2 = maximized.");
+#endif
 CONFIG(bool, Fullscreen).defaultValue(true).headlessValue(false).description("Sets whether the game will run in fullscreen, as opposed to a window. For Windowed Fullscreen of Borderless Window, set this to 0, WindowBorderless to 1, and WindowPosX and WindowPosY to 0.");
 CONFIG(bool, WindowBorderless).defaultValue(false).description("When set and Fullscreen is 0, will put the game in Borderless Window mode, also known as Windowed Fullscreen. When using this, it is generally best to also set WindowPosX and WindowPosY to 0");
 CONFIG(bool, BlockCompositing).defaultValue(false).safemodeValue(true).description("Disables kwin compositing to fix tearing, possible fixes low FPS in windowed mode, too.");
@@ -452,11 +456,16 @@ SDL_Window* CGlobalRendering::CreateSDLWindow(const char* title) const
 		"[GR::%s] using %dx anti-aliasing and %d-bit depth-buffer (PF=\"%s\") for main window",
 	};
 
-	bool borderless_ = configHandler->GetBool("WindowBorderless");
-	bool fullScreen_ = configHandler->GetBool("Fullscreen");
+	const bool borderless_ = configHandler->GetBool("WindowBorderless");
 	int winPosX_ = configHandler->GetInt("WindowPosX");
 	int winPosY_ = configHandler->GetInt("WindowPosY");
-	int2 newRes = GetCfgWinRes();
+#ifdef __APPLE__
+	// Start with the normal rectangle so leaving fullscreen restores it.
+	const int2 newRes = GetCfgWinRes(false);
+#else
+	const int2 newRes = GetCfgWinRes(fullScreen);
+	const bool fullScreen_ = configHandler->GetBool("Fullscreen");
+#endif
 
 	// note:
 	//   passing the minimized-flag is useless (state is not saved if minimized)
@@ -469,7 +478,9 @@ SDL_Window* CGlobalRendering::CreateSDLWindow(const char* title) const
 	//   and 0 for windowed mode.
 
 	uint32_t sdlFlags  = (SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE);
+#ifndef __APPLE__
 	         sdlFlags |= GetFullScreenFlag(borderless_) * (fullScreen_ || IsBorderlessFullScreen(borderless_, winPosX_, winPosY_, newRes.x, newRes.y));
+#endif
 	         sdlFlags |= (SDL_WINDOW_BORDERLESS * borderless_);
 
 #ifdef MAC_EGL_BRIDGE_AVAILABLE
@@ -642,6 +653,10 @@ bool CGlobalRendering::CreateWindowAndContext(const char* title)
 		SDL_SetHint(SDL_HINT_VIDEO_MINIMIZE_ON_FOCUS_LOSS, "0");
 
 	SetWindowAttributes(sdlWindow);
+#ifdef __APPLE__
+	if (!macWindowModeOverride && configHandler->GetInt("MacWindowMode") == static_cast<int>(MacWindowMode::Maximized))
+		SDL_MaximizeWindow(sdlWindow);
+#endif
 
 #if !defined(HEADLESS)
 	// disable desktop compositing to fix tearing
@@ -1342,7 +1357,7 @@ void CGlobalRendering::SetWindowAttributes(SDL_Window* window)
 	// note that the configured fullscreen resolution is just
 	// ignored by SDL if not equal to the user's screen size
 	const int2 maxRes = GetMaxWinRes();
-	      int2 newRes = GetCfgWinRes();
+	      int2 newRes = GetCfgWinRes(fullScreen);
 
 	LOG("[GR::%s][1] cfgFullScreen=%d numDisplays=%d winPos=<%d,%d> newRes=<%d,%d>", __func__, fullScreen, numDisplays, winPosX, winPosY, newRes.x, newRes.y);
 	GetWindowPosSizeBounded(winPosX, winPosY, newRes.x, newRes.y);
@@ -1360,7 +1375,7 @@ void CGlobalRendering::SetWindowAttributes(SDL_Window* window)
 		return;
 	}
 
-	if (sdlFullScreen)
+	if (sdlFullScreen || (currentFullScreen == 0 && (SDL_GetWindowFlags(window) & SDL_WINDOW_MAXIMIZED) != 0))
 		return;
 #endif
 
@@ -1500,9 +1515,9 @@ int2 CGlobalRendering::GetMaxWinRes() const {
 	return {dmode.w, dmode.h};
 }
 
-int2 CGlobalRendering::GetCfgWinRes() const
+int2 CGlobalRendering::GetCfgWinRes(bool fullscreen) const
 {
-	int2 res = {configHandler->GetInt(xsKeys[fullScreen]), configHandler->GetInt(ysKeys[fullScreen])};
+	int2 res = {configHandler->GetInt(xsKeys[fullscreen]), configHandler->GetInt(ysKeys[fullscreen])};
 
 	// copy Native Desktop Resolution if user did not specify a value
 	// SDL2 can do this itself if size{X,Y} are set to zero but fails
@@ -1548,6 +1563,14 @@ void CGlobalRendering::SetFullScreen(bool cliWindowed, bool cliFullScreen)
 	else if (cliFullScreen)
 		configHandler->Set("Fullscreen", 1, true);
 
+#ifdef __APPLE__
+	macWindowModeOverride = cliWindowed || cliFullScreen;
+	const int lastMode = configHandler->GetInt("MacWindowMode");
+	if (!macWindowModeOverride && lastMode >= 0)
+		configHandler->Set("Fullscreen", lastMode == static_cast<int>(MacWindowMode::Fullscreen), true, false);
+	if (!cliFullScreen || cliWindowed)
+		configHandler->Set("WindowBorderless", false, true, false);
+#endif
 	fullScreen = configHandler->GetBool("Fullscreen");
 }
 
@@ -1717,21 +1740,25 @@ void CGlobalRendering::SaveWindowPosAndSize()
 	return;
 #endif
 
-	if (fullScreen)
+	if (sdlWindow == nullptr)
+		return;
+
+	const auto flags = SDL_GetWindowFlags(sdlWindow);
+	if ((flags & SDL_WINDOW_MINIMIZED) != 0)
 		return;
 
 #ifdef __APPLE__
-	// Also covers native titlebar fullscreen and promoted borderless windows,
-	// where the Fullscreen config can still be false.
-	if ((SDL_GetWindowFlags(sdlWindow) & SDL_WINDOW_FULLSCREEN) != 0)
+	fullScreen = (flags & SDL_WINDOW_FULLSCREEN) != 0;
+	const bool maximized = (flags & SDL_WINDOW_MAXIMIZED) != 0;
+	const auto mode = fullScreen ? MacWindowMode::Fullscreen : (maximized ? MacWindowMode::Maximized : MacWindowMode::Windowed);
+	if (!macWindowModeOverride)
+		configHandler->Set("MacWindowMode", static_cast<int>(mode), false, false);
+	// Keep later window-attribute refreshes aligned with the native controls.
+	configHandler->Set("Fullscreen", fullScreen, true, false);
+	if (maximized)
 		return;
 #endif
-
-	// do not save if minimized
-	// note that maximized windows are automagically restored; SDL2
-	// apparently detects if the resolution is maximal and sets the
-	// flag (but we also check if winRes equals maxRes to be safe)
-	if ((SDL_GetWindowFlags(sdlWindow) & SDL_WINDOW_MINIMIZED) != 0)
+	if (fullScreen)
 		return;
 
 	// do not notify about changes to block update loop

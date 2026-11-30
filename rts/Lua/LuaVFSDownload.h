@@ -1,7 +1,6 @@
 /* This file is part of the Spring engine (GPL v2 or later), see LICENSE.html */
 
-#ifndef LUA_DOWNLOADER_H
-#define LUA_DOWNLOADER_H
+#pragma once
 
 #include "System/EventClient.h"
 
@@ -19,6 +18,9 @@ public:
 
 	static bool PushEntries(lua_State* L);
 
+#ifdef __APPLE__
+	static void RecordMacMapPlayed(const std::string& mapName);
+#endif
 
 	bool WantsEvent(const std::string& eventName) override {
 		return (eventName == "Update");
@@ -37,5 +39,3 @@ private:
 };
 
 #define luaVFSDownload (LuaVFSDownload::GetInstance())
-
-#endif /* LUA_DOWNLOADER_H */

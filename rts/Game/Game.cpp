@@ -62,6 +62,9 @@
 #include "Lua/LuaParser.h"
 #include "Lua/LuaSyncedRead.h"
 #include "Lua/LuaUI.h"
+#ifdef __APPLE__
+#include "Lua/LuaVFSDownload.h"
+#endif
 #include "Map/MapDamage.h"
 #include "Map/MapInfo.h"
 #include "Map/ReadMap.h"
@@ -1692,6 +1695,10 @@ void CGame::StartPlaying()
 	CLuaUI::UpdateTeams();
 
 	teamHandler.SetDefaultStartPositions(gameSetup);
+
+#ifdef __APPLE__
+	LuaVFSDownload::RecordMacMapPlayed(gameSetup->mapName);
+#endif
 
 	if (saveFileHandler == nullptr)
 		eventHandler.GameStart();

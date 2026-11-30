@@ -15,6 +15,145 @@
 #include <deque>
 #include <memory>
 
+#ifdef __APPLE__
+#include <algorithm>
+#include <cerrno>
+#include <chrono>
+#include <cstdint>
+#include <cstdlib>
+#include <filesystem>
+#include <sys/xattr.h>
+#include "System/Config/ConfigHandler.h"
+#include "System/StringUtil.h"
+
+CONFIG(bool, MacStreamMaps).defaultValue(false).description("Keep downloaded maps only while they are needed by the lobby.");
+CONFIG(int, MacMapCacheMiB).defaultValue(10 * 1024).minimumValue(0).description("Size limit for downloaded map archives in MiB; 0 is unlimited.");
+CONFIG(int, MacMapCacheDays).defaultValue(90).minimumValue(0).description("Remove downloaded maps that have not been played for this many days; 0 disables expiry.");
+
+namespace fs = std::filesystem;
+
+static constexpr const char* lastPlayedAttribute = "org.zerok.macos.lastPlayed";
+
+static fs::path MacMapCacheDirectory()
+{
+	if (std::getenv("ZEROK_DATA_DIR") == nullptr)
+		return {};
+
+	std::error_code error;
+	fs::path folder = dataDirLocater.GetWriteDirPath();
+	for (const char* part : {"cache", "downloaded-maps", "maps"}) {
+		folder /= part;
+		if (!fs::is_directory(fs::symlink_status(folder, error)))
+			return {};
+	}
+	return folder;
+}
+
+void LuaVFSDownload::RecordMacMapPlayed(const std::string& mapName)
+{
+	const auto folder = MacMapCacheDirectory();
+	if (folder.empty())
+		return;
+
+	const fs::path name = archiveScanner->ArchiveFromName(mapName);
+	const auto archiveDirectory = archiveScanner->GetArchivePath(name.string());
+	std::error_code error;
+	if (archiveDirectory.empty() || name.empty() || name != name.filename() ||
+		!fs::equivalent(folder, archiveDirectory, error))
+		return;
+
+	const auto path = folder / name;
+	if (!fs::is_regular_file(fs::symlink_status(path, error)))
+		return;
+
+	// Keep the archive's modification time intact for the scanner and the size limit.
+	using namespace std::chrono;
+	const int64_t played = floor<seconds>(system_clock::now()).time_since_epoch().count();
+	if (setxattr(path.c_str(), lastPlayedAttribute, &played, sizeof(played), 0, XATTR_NOFOLLOW) != 0)
+		LOG_L(L_WARNING, "Could not record the last play time of %s", name.c_str());
+}
+
+static int TrimMacMapCache(lua_State* L)
+{
+	using namespace std::chrono;
+
+	if (std::getenv("ZEROK_DATA_DIR") == nullptr)
+		return 0;
+	const bool stream = configHandler->GetBool("MacStreamMaps");
+	const uintmax_t budget = uintmax_t(configHandler->GetInt("MacMapCacheMiB")) * 1024 * 1024;
+	const int maxDays = configHandler->GetInt("MacMapCacheDays");
+	if (!stream && budget == 0 && maxDays == 0)
+		return 0;
+
+	const auto folder = MacMapCacheDirectory();
+	if (folder.empty())
+		return 0;
+	const auto expiresBefore = floor<seconds>(system_clock::now()) - days{maxDays};
+	std::error_code error;
+
+	const std::string keep = archiveScanner->ArchiveFromName(luaL_optstring(L, 1, ""));
+	struct CachedMap {
+		fs::path path;
+		fs::file_time_type modified;
+		uintmax_t bytes;
+		bool expired;
+	};
+	std::vector<CachedMap> candidates;
+	uintmax_t total = 0;
+	for (fs::directory_iterator it(folder, error), end; !error && it != end; it.increment(error)) {
+		const auto& path = it->path();
+		const auto extension = StringToLower(path.extension().string());
+		std::error_code statError;
+		if ((extension != ".sd7" && extension != ".sdz") || !fs::is_regular_file(it->symlink_status(statError)))
+			continue;
+		const auto bytes = it->file_size(statError);
+		if (statError)
+			continue;
+		total += bytes;
+		if (path.filename() == keep)
+			continue;
+		const auto modified = it->last_write_time(statError);
+		if (statError)
+			continue;
+
+		bool expired = false;
+		if (!stream && maxDays > 0) {
+			int64_t played = 0;
+			const auto read = getxattr(path.c_str(), lastPlayedAttribute, &played, sizeof(played), 0, XATTR_NOFOLLOW);
+			const auto downloaded = floor<seconds>(fs::file_time_type::clock::to_sys(modified));
+			if (read == sizeof(played))
+				expired = std::max(downloaded, sys_seconds{seconds{played}}) < expiresBefore;
+			else if (read < 0 && errno == ENOATTR)
+				expired = downloaded < expiresBefore;
+		}
+		candidates.push_back({path, modified, bytes, expired});
+	}
+	if (error)
+		return 0;
+
+	bool changed = false;
+	const auto remove = [&](const CachedMap& map) {
+		if (!fs::remove(map.path, error))
+			return false;
+		total -= map.bytes;
+		changed = true;
+		return true;
+	};
+	std::erase_if(candidates, [&](const CachedMap& map) { return (stream || map.expired) && remove(map); });
+	if (!stream && budget > 0 && total > budget) {
+		std::ranges::sort(candidates, {}, &CachedMap::modified);
+		for (const auto& map : candidates) {
+			if (total <= budget)
+				break;
+			remove(map);
+		}
+	}
+	if (changed)
+		archiveScanner->ScanAllDirs();
+	return 0;
+}
+#endif
+
 
 struct DLEvent {
 	DLEvent(int _id): id(_id) {}
@@ -117,6 +256,14 @@ static int StartDownloadJob(int id, const std::string& filename, DownloadEnum::C
 {
 	currentDownloadID = id;
 
+#ifdef __APPLE__
+	if (std::getenv("ZEROK_DATA_DIR") != nullptr) {
+		auto destination = dataDirLocater.GetWriteDirPath();
+		if (cat == DownloadEnum::CAT_MAP)
+			destination += "cache/downloaded-maps";
+		DownloadSetConfig(CONFIG_FILESYSTEM_WRITEPATH, destination.c_str());
+	}
+#endif
 	// FIXME: progress is incorrectly updated when rapid is queried to check for existing packages
 	SetDownloadListener(UpdateProgress);
 
@@ -309,6 +456,9 @@ bool LuaVFSDownload::PushEntries(lua_State* L)
 	REGISTER_LUA_CFUNC(DownloadArchive);
 	REGISTER_LUA_CFUNC(AbortDownload);
 	REGISTER_LUA_CFUNC(ScanAllDirs);
+#ifdef __APPLE__
+	REGISTER_LUA_CFUNC(TrimMacMapCache);
+#endif
 	return true;
 }
 
