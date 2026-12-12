@@ -117,7 +117,9 @@ void IStreamBufferConcept::WaitBuffer(BufferFence& fence) const
 
 	uint32_t gWaitCount = 0;
 	while (true) {
-		GLenum waitReturn = glClientWaitSync(fence.sync, GL_SYNC_FLUSH_COMMANDS_BIT, 1);
+		// the call returns as soon as the fence signals, so the timeout (in ns) only
+		// sets how often the loop goes back into the driver, not how long we wait
+		GLenum waitReturn = glClientWaitSync(fence.sync, GL_SYNC_FLUSH_COMMANDS_BIT, 250000);
 		if (waitReturn == GL_ALREADY_SIGNALED || waitReturn == GL_CONDITION_SATISFIED)
 			break;
 
