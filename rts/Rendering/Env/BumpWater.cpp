@@ -5,6 +5,7 @@
  */
 
 #include "BumpWater.h"
+#include "Rendering/GL/SceneTarget.h"
 
 #include "ISky.h"
 #include "SunLighting.h"
@@ -356,8 +357,8 @@ void CBumpWater::InitResources(bool loadShader)
 		glBindTexture(target, depthTexture);
 		glTexParameteri(target, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
 		glTexParameteri(target, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-		GLuint depthFormat = CGlobalRendering::DepthBitsToFormat(globalRendering->supportDepthBufferBitDepth);
-		glTexImage2D(target, 0, depthFormat, screenTextureX, screenTextureY, 0, GL_DEPTH_COMPONENT, GL_FLOAT, NULL);
+		depthTextureFormat = CGlobalRendering::DepthBitsToFormat(globalRendering->supportDepthBufferBitDepth);
+		glTexImage2D(target, 0, depthTextureFormat, screenTextureX, screenTextureY, 0, GL_DEPTH_COMPONENT, GL_FLOAT, NULL);
 	}
 
 	if (dynWaves) {
@@ -910,20 +911,19 @@ void CBumpWater::Draw()
 	int viewPosX = globalRendering->viewPosX;
 	int viewPosY = globalRendering->viewPosY;
 #ifdef MAC_EGL_BRIDGE_AVAILABLE
-	MacEGLBridge::ScaleSceneSize(viewSizeX, viewSizeY);
-	MacEGLBridge::ScaleSceneSize(viewPosX, viewPosY);
+	// The upstream HDR scene target already uses window coordinates.
+	if (sceneTarget.GetDefaultFBO() == 0) {
+		MacEGLBridge::ScaleSceneSize(viewSizeX, viewSizeY);
+		MacEGLBridge::ScaleSceneSize(viewPosX, viewPosY);
+	}
 #endif
-	if (screenTextureX != viewSizeX || screenTextureY != viewSizeY) {
+	const bool resized = screenTextureX != viewSizeX || screenTextureY != viewSizeY;
+	if (resized) {
 		screenTextureX = viewSizeX;
 		screenTextureY = viewSizeY;
 		if (refraction == 1) {
 			glBindTexture(target, refractTexture);
 			glTexImage2D(target, 0, GL_RGBA8, screenTextureX, screenTextureY, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
-		}
-		if (depthCopy) {
-			glBindTexture(target, depthTexture);
-			const GLuint format = CGlobalRendering::DepthBitsToFormat(globalRendering->supportDepthBufferBitDepth);
-			glTexImage2D(target, 0, format, screenTextureX, screenTextureY, 0, GL_DEPTH_COMPONENT, GL_FLOAT, nullptr);
 		}
 	}
 
@@ -936,6 +936,8 @@ void CBumpWater::Draw()
 #endif
 	};
 
+	ScopedSceneReadResolve sceneRead;
+
 	if (refraction == 1) {
 		// _SCREENCOPY_ REFRACT TEXTURE
 		glBindTexture(target, refractTexture);
@@ -945,6 +947,12 @@ void CBumpWater::Draw()
 	if (depthCopy) {
 		// _SCREENCOPY_ DEPTH TEXTURE
 		glBindTexture(target, depthTexture);
+
+		if (const GLint copyFormat = sceneTarget.GetDepthCopyFormat(); resized || copyFormat != depthTextureFormat) {
+			depthTextureFormat = copyFormat;
+			glTexImage2D(target, 0, depthTextureFormat, screenTextureX, screenTextureY, 0, GL_DEPTH_COMPONENT, GL_FLOAT, NULL);
+		}
+
 		copyScreen();
 	}
 

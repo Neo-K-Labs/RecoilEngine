@@ -102,7 +102,7 @@ void CommandDrawer::DrawCommands(const CCommandAI* cai, int queueDrawDepth) cons
 
 	lineDrawer.StartPath(owner->GetObjDrawMidPos(), cmdColors.start);
 
-	if (owner->selfDCountdown != 0)
+	if (owner->selfDTargetFrame != 0)
 		lineDrawer.DrawIconAtLastPos(CMD_SELFD);
 
 	for (auto ci = commandQue.begin(); ci != commandQue.end(); ++ci) {
@@ -159,7 +159,7 @@ void CommandDrawer::DrawAirCAICommands(const CAirCAI* cai, int queueDrawDepth) c
 
 	lineDrawer.StartPath(owner->GetObjDrawMidPos(), cmdColors.start);
 
-	if (owner->selfDCountdown != 0)
+	if (owner->selfDTargetFrame != 0)
 		lineDrawer.DrawIconAtLastPos(CMD_SELFD);
 
 	for (auto ci = commandQue.begin(); ci != commandQue.end(); ++ci) {
@@ -244,7 +244,7 @@ void CommandDrawer::DrawBuilderCAICommands(const CBuilderCAI* cai, int queueDraw
 
 	lineDrawer.StartPath(owner->GetObjDrawMidPos(), cmdColors.start);
 
-	if (owner->selfDCountdown != 0)
+	if (owner->selfDTargetFrame != 0)
 		lineDrawer.DrawIconAtLastPos(CMD_SELFD);
 
 	for (auto ci = commandQue.begin(); ci != commandQue.end(); ++ci) {
@@ -413,7 +413,7 @@ void CommandDrawer::DrawFactoryCAICommands(const CFactoryCAI* cai, int queueDraw
 
 	lineDrawer.StartPath(owner->GetObjDrawMidPos(), cmdColors.start);
 
-	if (owner->selfDCountdown != 0)
+	if (owner->selfDTargetFrame != 0)
 		lineDrawer.DrawIconAtLastPos(CMD_SELFD);
 
 	if (!commandQue.empty() && (commandQue.front().GetID() == CMD_WAIT))
@@ -507,7 +507,7 @@ void CommandDrawer::DrawMobileCAICommands(const CMobileCAI* cai, int queueDrawDe
 
 	lineDrawer.StartPath(owner->GetObjDrawMidPos(), cmdColors.start);
 
-	if (owner->selfDCountdown != 0)
+	if (owner->selfDTargetFrame != 0)
 		lineDrawer.DrawIconAtLastPos(CMD_SELFD);
 
 	for (auto ci = commandQue.begin(); ci != commandQue.end(); ++ci) {
@@ -652,7 +652,11 @@ void CommandDrawer::DrawDefaultCommand(const Command& c, const CUnit* owner) con
 	lineDrawer.DrawLineAndIcon(dd->cmdIconID, unit->GetObjDrawErrorPos(owner->allyteam), dd->color);
 }
 
-void CommandDrawer::DrawQuedBuildingSquares(const CBuilderCAI* cai) const
+void CommandDrawer::DrawQuedBuildingSquares(
+	const CBuilderCAI* cai,
+	const spring::unordered_set<unsigned int>& cancelledCommandTags,
+	const float* overlapColor
+) const
 {
 	const CCommandQueue& commandQue = cai->commandQue;
 	const auto& buildOptions = cai->buildOptions;
@@ -663,7 +667,6 @@ void CommandDrawer::DrawQuedBuildingSquares(const CBuilderCAI* cai) const
 	for (const Command& c: commandQue) {
 		if (buildOptions.find(c.GetID()) == buildOptions.end())
 			continue;
-
 		BuildInfo bi;
 
 		if (!bi.Parse(c))
@@ -678,6 +681,7 @@ void CommandDrawer::DrawQuedBuildingSquares(const CBuilderCAI* cai) const
 	// worst case - 2 squares per building (when underwater), each square being
 	// 4 line segments - 8 vertices * 3 floats
 	std::vector<GLfloat>   quadVerts(buildCommands * 24);
+	std::vector<GLfloat> cancelledQuadVerts(buildCommands * 24);
 	std::vector<GLfloat> uwquadVerts(buildCommands * 24); // underwater
 	// 4 vertical lines
 	std::vector<GLfloat> lineVerts(uwaterCommands * 24);
@@ -685,6 +689,7 @@ void CommandDrawer::DrawQuedBuildingSquares(const CBuilderCAI* cai) const
 	std::vector<GLfloat> lineColors(uwaterCommands * 48);
 
 	unsigned int   quadcounter = 0;
+	unsigned int cancelledQuadcounter = 0;
 	unsigned int uwquadcounter = 0;
 	unsigned int   linecounter = 0;
 
@@ -713,7 +718,6 @@ void CommandDrawer::DrawQuedBuildingSquares(const CBuilderCAI* cai) const
 	for (const Command& c: commandQue) {
 		if (buildOptions.find(c.GetID()) == buildOptions.end())
 			continue;
-
 		BuildInfo bi;
 
 		if (!bi.Parse(c))
@@ -730,7 +734,10 @@ void CommandDrawer::DrawQuedBuildingSquares(const CBuilderCAI* cai) const
 		const float x2 = bi.pos.x + xsize;
 		const float z2 = bi.pos.z + zsize;
 
-		AddSquareLines(quadVerts, quadcounter, x1, x2, z1, z2, h + 1);
+		if (cancelledCommandTags.contains(c.GetTag()))
+			AddSquareLines(cancelledQuadVerts, cancelledQuadcounter, x1, x2, z1, z2, h + 1);
+		else
+			AddSquareLines(quadVerts, quadcounter, x1, x2, z1, z2, h + 1);
 
 		if (bi.pos.y >= 0.0f)
 			continue;
@@ -775,10 +782,19 @@ void CommandDrawer::DrawQuedBuildingSquares(const CBuilderCAI* cai) const
 		lineVerts[linecounter++] = z2;
 	}
 
-	if (quadcounter > 0) {
+	if (quadcounter > 0 || cancelledQuadcounter > 0) {
 		glEnableClientState(GL_VERTEX_ARRAY);
-		glVertexPointer(3, GL_FLOAT, 0, &quadVerts[0]);
-		glDrawArrays(GL_LINES, 0, quadcounter / 3);
+
+		if (quadcounter > 0) {
+			glVertexPointer(3, GL_FLOAT, 0, &quadVerts[0]);
+			glDrawArrays(GL_LINES, 0, quadcounter / 3);
+		}
+
+		if (cancelledQuadcounter > 0) {
+			glColor4fv(overlapColor);
+			glVertexPointer(3, GL_FLOAT, 0, &cancelledQuadVerts[0]);
+			glDrawArrays(GL_LINES, 0, cancelledQuadcounter / 3);
+		}
 
 		if (linecounter > 0) {
 			glPushAttrib(GL_CURRENT_BIT);
@@ -797,4 +813,3 @@ void CommandDrawer::DrawQuedBuildingSquares(const CBuilderCAI* cai) const
 		glDisableClientState(GL_VERTEX_ARRAY);
 	}
 }
-

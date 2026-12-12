@@ -42,7 +42,7 @@ public:
 	void ShowMouse();
 	void ToggleMiddleClickScroll(); /// lock+hide
 	void CancelButtonMovement(int button) { buttons[button].movement = 0; }
-	void WarpMouse(int x, int y);
+	void WarpMouse(int x, int y, bool moveSystemPointer = true);
 
 	void DrawSelectionBox() const; /// draw mousebox (selection box)
 	void DrawCursor();
@@ -140,6 +140,7 @@ private:
 	bool ignoreMove = false;
 	// 0: new sequence; 1: camera; 2: UI; 3: blocked by a drag/focus loss.
 	int trackpadTargets[3] = {};
+	bool rebindCursorAfterWarp = false;
 
 	float cursorScale = 1.0f;
 
