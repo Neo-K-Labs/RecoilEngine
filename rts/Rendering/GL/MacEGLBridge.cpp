@@ -28,8 +28,8 @@
 
 CONFIG(int, MacRetinaMode).defaultValue(1).minimumValue(0).maximumValue(2).description("macOS Retina mode: 0=standard, 1=Retina text and UI, 2=Retina text, UI and main game scene. Switching to or from standard requires restart.");
 CONFIG(bool, MacMetalFXSpatial).defaultValue(false).description("Use MetalFX spatial upscaling for the lower-resolution world in Retina text and UI mode. Applies immediately; UI stays native resolution. Uses shared GPU textures when available, with a CPU staging compatibility path.");
-CONFIG(bool, MacHDR).defaultValue(false).description("macOS HDR display output for the game's existing HDR lighting. Preserves floating-point scene values without extra bloom or color grading. Applies immediately; UI white remains SDR. Requires GPU sharing and an HDR display.");
-CONFIG(bool, MacGPUSharing).defaultValue(false).description("Experimental sharing of bundled Mesa GPU textures with MetalFX and Metal presentation. Applies immediately. Disabled by default while synchronization performance is evaluated.");
+CONFIG(bool, MacHDR).defaultValue(false).description("macOS HDR display output for the game's existing HDR lighting. Preserves floating-point scene values without extra bloom or color grading. Applies immediately; UI white remains SDR. Requires shared GPU textures and an HDR display.");
+CONFIG(bool, MacGPUSharing).defaultValue(false).description("Enable the experimental Neo renderer to share GPU textures with MetalFX and Metal presentation. Applies immediately.");
 
 CONFIG(bool, MacDisplayLink).defaultValue(false).description("Experimental macOS frame pacing with CAMetalDisplayLink before polling input. Disabled by default pending consistent performance improvements.");
 CONFIG(int, MacFPSLimit).defaultValue(0).minimumValue(-1).maximumValue(120).description("macOS rendering limit: -1 disables display pacing, 0 follows refresh rate, or set a positive FPS cap.");
@@ -206,7 +206,7 @@ namespace {
 	void* SubmitSharedGPU(void* nativeQueue) {
 		if (nativeQueue && flushGPU && flushGPU()) {
 			if (!sharedEventsLogged)
-				LOG("[MacGPUSharing] GPU event synchronization enabled; no per-frame CPU completion waits");
+				LOG("[Neo renderer] GPU event synchronization enabled; no per-frame CPU completion waits");
 			sharedEventsLogged = true;
 			return nativeQueue;
 		}
@@ -705,7 +705,7 @@ namespace Retina {
 				return true;
 			}
 			sharedUpscaleFailed = true;
-			LOG_L(L_WARNING, "[MacGPUSharing] MetalFX sharing unavailable (%s); using CPU staging", reason);
+			LOG_L(L_WARNING, "[Neo renderer] MetalFX sharing unavailable (%s); using CPU staging", reason);
 			MacMetalFX::Destroy();
 		}
 
@@ -1199,7 +1199,7 @@ void MacEGLBridge::SwapWindow(SDL_Window* window)
 		Retina::bindFramebuffer(GL_READ_FRAMEBUFFER, previousReadFBO);
 		if (success) {
 			if (!sharedPresentLogged)
-				LOG("[MacGPUSharing] presenting shared GPU texture; no final-frame CPU readback");
+				LOG("[Neo renderer] presenting shared GPU texture; no final-frame CPU readback");
 			sharedPresentLogged = true;
 			presentedSharedLastFrame = true;
 			Retina::bindFramebuffer(GL_FRAMEBUFFER, hdrFrame ? Retina::hdrFBO : 0);
@@ -1207,7 +1207,7 @@ void MacEGLBridge::SwapWindow(SDL_Window* window)
 			return;
 		}
 		sharedPresentFailed = true;
-		LOG_L(L_WARNING, "[MacGPUSharing] shared presentation unavailable (%s); using PBO readback", reason);
+		LOG_L(L_WARNING, "[Neo renderer] shared presentation unavailable (%s); using PBO readback", reason);
 	}
 	if (hdrFrame) {
 		const bool clipped = glIsEnabled(GL_SCISSOR_TEST);
