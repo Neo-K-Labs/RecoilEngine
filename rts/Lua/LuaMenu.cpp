@@ -28,6 +28,18 @@
 
 #include "System/Misc/TracyDefs.h"
 
+#if defined(MAC_EGL_ZINK) && !defined(HEADLESS)
+#include <SDL3/SDL_dialog.h>
+#include <SDL3/SDL_keyboard.h>
+#include <cstdlib>
+#include <dlfcn.h>
+#include <filesystem>
+#include <mutex>
+#include <zlib.h>
+#include "System/FileSystem/DataDirLocater.h"
+#include "System/LoadSave/demofile.h"
+#endif
+
 CLuaMenu* luaMenu = nullptr;
 
 /***
@@ -216,9 +228,127 @@ bool CLuaMenu::LoadUnsyncedCtrlFunctions(lua_State* L)
 }
 
 
+#if defined(MAC_EGL_ZINK) && !defined(HEADLESS)
+namespace {
+	namespace fs = std::filesystem;
+
+	// SDL may call back on another thread, even after a LuaMenu reload.
+	std::mutex replayMutex;
+	bool pickingReplay = false;
+	bool pickerFailed = false;
+	fs::path selectedReplay;
+
+	int OpenMacReplay(lua_State* L)
+	{
+		// Linking SDL3 directly would also redirect the engine's SDL2 calls to the wrong ABI.
+		static void* sdl = dlopen("@executable_path/../Frameworks/libSDL3.dylib", RTLD_LOCAL | RTLD_NOW);
+		static auto showDialog = sdl ? reinterpret_cast<decltype(&SDL_ShowOpenFileDialog)>(dlsym(sdl, "SDL_ShowOpenFileDialog")) : nullptr;
+		static auto focusedWindow = sdl ? reinterpret_cast<decltype(&SDL_GetKeyboardFocus)>(dlsym(sdl, "SDL_GetKeyboardFocus")) : nullptr;
+		static const SDL_DialogFileFilter filter = {"Zero-K Replay", "sdfz"};
+		{
+			std::lock_guard lock(replayMutex);
+			if (pickingReplay)
+				return 0;
+			if (!showDialog) {
+				pickerFailed = true;
+				return 0;
+			}
+			pickingReplay = true;
+		}
+		showDialog([](void*, const char* const* files, int) {
+			std::lock_guard lock(replayMutex);
+			pickerFailed = (files == nullptr);
+			selectedReplay = (files && files[0]) ? files[0] : "";
+			pickingReplay = false;
+		}, nullptr, focusedWindow ? focusedWindow() : nullptr, &filter, 1, nullptr, false);
+		return 0;
+	}
+
+	bool ValidReplay(const fs::path& path)
+	{
+		gzFile file = gzopen(path.c_str(), "rb");
+		if (file == nullptr)
+			return false;
+		DemoFileHeader header = {};
+		const int bytes = gzread(file, &header, sizeof(header));
+		header.swab();
+		const bool valid = bytes == sizeof(header) && !gzdirect(file) && memcmp(header.magic, DEMOFILE_MAGIC, sizeof(header.magic)) == 0
+			&& header.version == DEMOFILE_VERSION && header.headerSize == sizeof(header)
+			&& header.scriptSize > 0 && header.scriptSize <= 16 * 1024 * 1024
+			&& gzseek(file, header.scriptSize, SEEK_CUR) >= 0 && gzgetc(file) != -1;
+		gzclose(file);
+		return valid;
+	}
+
+	// Only return a profile-relative replay name to Lua, never the chosen external path.
+	int PollMacReplay(lua_State* L)
+	{
+		fs::path source;
+		{
+			std::lock_guard lock(replayMutex);
+			if (pickingReplay)
+				return 0;
+			if (pickerFailed) {
+				lua_pushliteral(L, "error");
+				return 1;
+			}
+			source.swap(selectedReplay);
+		}
+		if (source.empty()) {
+			lua_pushliteral(L, "cancel");
+			return 1;
+		}
+
+		std::error_code error;
+		const auto folder = fs::path(dataDirLocater.GetWriteDirPath()) / "demos";
+		if (!fs::is_regular_file(fs::symlink_status(source, error)) || !ValidReplay(source)) {
+			lua_pushliteral(L, "invalid");
+			return 1;
+		}
+		fs::create_directory(folder, error);
+		if (!error && fs::is_directory(fs::symlink_status(folder, error))) {
+			// Chobby substitutes the filename into a start script and a Lua replacement string.
+			std::string stem = source.stem().string();
+			for (char& c: stem) {
+				if (static_cast<unsigned char>(c) < 32 || strchr("%;{}[]/\\", c))
+					c = '_';
+			}
+			if (stem.starts_with("hide"))
+				stem = "Replay " + stem;
+			for (int i = 0; i < 1000; ++i) {
+				const auto name = stem + (i == 0 ? "" : " (" + std::to_string(i) + ")") + ".sdfz";
+				const auto target = folder / name;
+				if (source == target || fs::copy_file(source, target, fs::copy_options::none, error)) {
+					lua_pushliteral(L, "ok");
+					lua_pushsstring(L, "demos/" + name);
+					return 2;
+				}
+				if (error != std::errc::file_exists)
+					break;
+			}
+		}
+		lua_pushliteral(L, "error");
+		return 1;
+	}
+}
+#endif
+
 bool CLuaMenu::LoadLuaMenuFunctions(lua_State* L)
 {
 	REGISTER_SCOPED_LUA_CFUNC(CLuaMenu, SendLuaUIMsg);
+#if defined(MAC_EGL_ZINK) && !defined(HEADLESS)
+	if (std::getenv("ZEROK_DATA_DIR") != nullptr) {
+		const char* offline = std::getenv("ZEROK_OFFLINE");
+		if (offline != nullptr && std::strcmp(offline, "1") == 0) {
+			lua_pushboolean(L, true);
+			lua_setfield(L, -2, "MacOffline");
+			lua_pushstring(L, std::getenv("ZEROK_SUPPORTED_GAME"));
+			lua_setfield(L, -2, "MacSupportedGame");
+		}
+		REGISTER_LUA_CFUNC(OpenMacReplay);
+		REGISTER_LUA_CFUNC(PollMacReplay);
+	}
+#endif
 	return true;
 }
 
