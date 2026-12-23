@@ -43,6 +43,7 @@
 #include "Rendering/Units/UnitDrawer.h"
 #include "Rendering/Env/IWater.h"
 #include "Rendering/GL/SceneTarget.h"
+#include "Rendering/LuaObjectDrawer.h"
 #include "Rendering/Env/IGroundDecalDrawer.h"
 #include "Rendering/Env/Particles/Classes/NanoProjectile.h"
 #include "Rendering/Map/InfoTexture/IInfoTextureHandler.h"
@@ -215,6 +216,7 @@ bool LuaUnsyncedRead::PushEntries(lua_State* L)
 	REGISTER_LUA_CFUNC(HaveAdvShading);
 	REGISTER_LUA_CFUNC(GetWaterMode);
 	REGISTER_LUA_CFUNC(GetSceneTargetInfo);
+	REGISTER_LUA_CFUNC(GetModelGBufferEmissiveFormat);
 	REGISTER_LUA_CFUNC(TestDisplayTransforms);
 	REGISTER_LUA_CFUNC(GetMapDrawMode);
 	REGISTER_LUA_CFUNC(GetMapSquareTexture);
@@ -2981,6 +2983,22 @@ int LuaUnsyncedRead::GetSceneTargetInfo(lua_State* L)
 	LuaPushNamedNumber(L, "allocationFailures", info.allocationFailures);
 	LuaPushNamedNumber(L, "exposureEV", info.exposureEV);
 	LuaPushNamedNumber(L, "exposureLinear", info.exposureLinear);
+	return 1;
+}
+
+
+/***
+ * Format of the emissive attachment of the model deferred buffer (`$model_gbuffer_emittex`):
+ * "rgba8", or "rgba16f" while the `ModelGBufferHDREmissive` setting is on and `SceneTarget` is hdr.
+ * A change of either setting takes effect on the next frame.
+ *
+ * @function Spring.GetModelGBufferEmissiveFormat
+ * @return string format
+ */
+int LuaUnsyncedRead::GetModelGBufferEmissiveFormat(lua_State* L)
+{
+	const GL::GeometryBuffer* buffer = LuaObjectDrawer::GetGeometryBuffer();
+	lua_pushstring(L, (buffer != nullptr)? buffer->GetEmissiveFormatName(): "rgba8");
 	return 1;
 }
 
